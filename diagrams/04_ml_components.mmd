@@ -1,0 +1,34 @@
+---
+title: "C4 Components — ML Ranking Service"
+---
+flowchart LR
+  subgraph ML["ML Ranking Service · C4 Components · один Python/ONNX контейнер"]
+    ingress["Request Handler<br/>[Компонент: gRPC]<br/>Принять кандидатов, request_id<br/>и ключ сессии"]
+    schema["Schema Guard<br/>[Компонент: Python]<br/>Проверить поля и дедлайн"]
+    reader["Feature Reader<br/>[Компонент: Redis client]<br/>Прочитать признаки,<br/>проверить свежесть ≤5 минут"]
+    transform["Feature Transformer<br/>[Компонент: Python]<br/>Собрать признаки сессии,<br/>пользователя и кандидата"]
+    resolver["Version Resolver<br/>[Компонент: S3 client]<br/>Выбрать approved version;<br/>проверить SHA и схему"]
+    cache["Model Snapshot<br/>[Компонент: память процесса]<br/>Атомарная замена immutable handle;<br/>последняя исправная версия"]
+    infer["Inference Engine<br/>[Компонент: ONNX Runtime CPU]<br/>Посчитать p прослушивания"]
+    output["Output Guard<br/>[Компонент: Python]<br/>Проверить finite p ∈ 0..1,<br/>track_id и соответствие версии"]
+    response["Response Mapper<br/>[Компонент: gRPC]<br/>Вернуть p + model_version<br/>или typed error"]
+    ingress -->|"Валидируемый запрос"| schema
+    ingress -->|"Закрепить snapshot на весь запрос"| cache
+    schema -->|"Ключ сессии и кандидаты"| reader
+    reader -->|"Признаки и feature_schema_version"| transform
+    transform -->|"Тензоры согласованной схемы"| infer
+    resolver -->|"Проверенный бинарник и metadata"| cache
+    cache -->|"Один snapshot: модель + версия + схема"| infer
+    cache -->|"Ожидаемая схема того же snapshot"| transform
+    infer -->|"Скоры и версия snapshot"| output
+    output -->|"Валидный ответ"| response
+    schema -->|"Bad request / истёк дедлайн"| response
+    reader -->|"Нет свежих признаков"| response
+    output -->|"Некорректный скор"| response
+    infer -->|"Ошибка исполнения"| response
+    resolver -->|"Нет исправной версии"| response
+  end
+  note["Границы взаимодействия (не дополнительные контейнеры):<br/>вход и выход — Selection API, задача BPMN «Вызвать ML Ranking Service»;<br/>Feature Reader читает Feature Cache; Version Resolver читает Model Registry.<br/>Порог 0.55 и резерв применяет Selection API, а не ML-блок."]
+  legend["Легенда: все прямоугольники внутри рамки — модули одного процесса;<br/>они не разворачиваются отдельно. Технологии и контракты — допущения."]
+  classDef component fill:#e5eff9,stroke:#34638a,color:#172f43;
+  class ingress,schema,reader,transform,resolver,cache,infer,output,response component;

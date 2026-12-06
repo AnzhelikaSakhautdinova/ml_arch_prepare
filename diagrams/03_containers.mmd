@@ -1,0 +1,43 @@
+---
+title: "C4 Containers — путь запроса, данных и модели"
+---
+flowchart TB
+  listener["Слушатель<br/>[Человек]"]
+  engineer["ML-инженер<br/>[Человек]"]
+  profile["Профиль предпочтений<br/>[Внешняя система]"]
+  catalog["Каталог и права<br/>[Внешняя система]"]
+  audio["Аудиодоставка<br/>[Внешняя система]"]
+  subgraph BOUNDARY["Контур выбора следующего трека · C4 Containers"]
+    player["Мобильный плеер<br/>[Контейнер: Kotlin / Swift]<br/>Сессия, запрос и отправка исхода"]
+    api["Selection API<br/>[Контейнер: Go]<br/>Кандидаты, дедлайн 200 мс,<br/>проверка p, резерв и ответ"]
+    ml["ML Ranking Service<br/>[Контейнер: Python + ONNX Runtime CPU]<br/>Рассчитать p для кандидатов"]
+    features[("Feature Cache<br/>[Контейнер: Redis]<br/>Сессионные признаки и резервная очередь")]
+    events["Event Bus<br/>[Контейнер: Kafka]<br/>decision_id и события прослушивания"]
+    mart[("Decision / Outcome Store<br/>[Контейнер: ClickHouse]<br/>Решения, исходы, разметка и метрики")]
+    training["Training Job<br/>[Контейнер: Python batch]<br/>Временной split, оценка и обучение"]
+    registry[("Model Registry<br/>[Контейнер: S3 + manifest]<br/>Immutable model.onnx,<br/>схема признаков и approved version")]
+  end
+  listener -->|"Пропустить / прослушать"| player
+  player -->|"HTTPS: request_id, контекст сессии"| api
+  api -->|"HTTPS: decision_id, track_id / null, fallback"| player
+  player -->|"HTTPS: запрос track_id"| audio
+  audio -->|"Аудиопоток"| player
+  profile -->|"Предпочтения и запреты через API"| api
+  catalog -->|"Кандидаты, признаки и права через API"| api
+  api -->|"Записать текущую сессию; прочитать резерв"| features
+  api -->|"gRPC: кандидаты, request_id, ключ признаков"| ml
+  features -->|"Признаки с версией схемы и временем"| ml
+  ml -->|"gRPC: p по track_id, model_version / typed error"| api
+  api -->|"Сохранить решение и fallback"| events
+  player -->|"Передать длительность и skip/end"| events
+  events -->|"Доставить события; дедупликация по event_id"| mart
+  mart -->|"Размеченные train / validation / test"| training
+  training -->|"Сохранить кандидата и метрики"| registry
+  engineer -->|"Допустить manifest / вернуть прошлую версию"| registry
+  registry -->|"Manifest, схема и бинарник; горячая загрузка"| ml
+  mart -->|"Отчёт качества по версии и fallback"| engineer
+  legend["Легенда: внутри рамки — отдельно разворачиваемые контейнеры;<br/>цилиндр — хранилище; внешние системы повторяют Context.<br/>Стрелки подписаны данными; все технологии — допущения."]
+  classDef service fill:#e4effa,stroke:#32658a,color:#152d41;
+  classDef store fill:#e9f3e5,stroke:#4a783a,color:#20331b;
+  class player,api,ml,events,training service;
+  class features,mart,registry store;
